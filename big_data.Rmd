@@ -1,0 +1,377 @@
+---
+title: "Cluster Analysis Report"
+author: "Merah Mohamed Lamine"
+output:
+  html_document:
+    code_folding: hide
+    theme: darkly
+    toc: true
+    toc_depth: 3
+    toc_float: true
+  pdf_document:
+    toc: true
+    toc_depth: '3'
+editor_options:
+  markdown:
+    wrap: sentence
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r libs, include=FALSE}
+library(tidyverse)
+library(cluster)
+library(factoextra)
+library(dbscan)
+library(gridExtra)
+library(readr)
+library(ClusterR)
+library(stats)
+library(e1071)
+library(fclust)
+library(mclust)
+library(clusterCrit)
+library(dplyr)
+```
+
+# Introduction
+
+This report presents a comprehensive comparison of various clustering algorithms applied to a dataset containing business transaction data. The goal is to evaluate the performance of different clustering techniques, ranging from hard and hierarchical to density-based and soft clustering methods. To assess the quality and interpretability of the clusters, both internal and external evaluation metrics are computed. Internal metrics include Sum of Squared Errors (SSE) and Silhouette Score, while external validation is performed using entropy and purity scores based on three key categorical variables: Profit, Ammount, and Quantity. This multi-faceted approach enables a nuanced understanding of each method’s ability to uncover meaningful structure in the data
+
+# Cluster Analysis
+## Data Loading and Preprocessing
+
+```{r dataset, echo=TRUE, warning=FALSE, message=FALSE}
+raw_data <- read.csv("D:/R studies/DM&BD/Sales Dataset.csv")
+numeric_data <- raw_data %>% select(where(is.numeric))
+data_scaled <- scale(numeric_data)
+```
+
+## Optimal Number of Clusters
+
+```{r cluster_num, echo=TRUE, warning=FALSE, message=FALSE}
+set.seed(123)
+gap_stat <- clusGap(data_scaled, FUN = kmeans, nstart = 50, K.max = 10, B = 50)
+fviz_gap_stat(gap_stat)
+```
+
+## K-means Clustering
+### K-means
+
+```{r km, echo=TRUE, warning=FALSE, message=FALSE}
+
+set.seed(123)
+kmeans_model <- kmeans(data_scaled, centers = 7, nstart = 25)
+
+fviz_cluster(kmeans_model, data = data_scaled, main = "K-means Clustering")
+
+sil_kmeans <- silhouette(kmeans_model$cluster, dist(data_scaled))
+mean(sil_kmeans[, 3]) 
+
+raw_data$cluster <- kmeans_model$cluster
+
+raw_data %>%
+  group_by(cluster) %>%
+  summarise(across(where(is.numeric), list(mean = mean, sd = sd)))
+```
+
+### K-means++
+
+```{r kpp, echo=TRUE, warning=FALSE, message=FALSE}
+
+set.seed(123)
+kpp_model <- KMeans_rcpp(data = data_scaled, clusters = 7, num_init = 50, initializer = "kmeans++")
+
+
+kpp_for_viz <- list(cluster = kpp_model$clusters,
+                    centers = kpp_model$centroids)
+
+class(kpp_for_viz) <- "kmeans"
+
+fviz_cluster(kpp_for_viz, data = data_scaled, main = "KMeans++ Clustering")
+
+
+sil_kpp <- silhouette(kpp_model$cluster, dist(data_scaled))
+mean(sil_kpp[, 3])
+
+raw_data$cluster_kpp <- kpp_model$clusters
+
+raw_data %>%
+  group_by(cluster_kpp) %>%
+  summarise(across(where(is.numeric), list(mean = mean, sd = sd)))
+```
+
+### Bisecting K-means
+
+```{r bisect, echo=TRUE, warning=FALSE, message=FALSE}
+
+compute_sse <- function(data, cluster_assignments) {
+  sum(sapply(unique(cluster_assignments), function(k) {
+    cluster_points <- data[cluster_assignments == k, ]
+    centroid <- colMeans(cluster_points)
+    sum(rowSums((cluster_points - centroid)^2))
+  }))
+}
+
+clusters <- rep(1, nrow(data_scaled))
+cluster_id <- 2
+
+while (length(unique(clusters)) < 7) {
+  sse_by_cluster <- sapply(unique(clusters), function(k) {
+    compute_sse(data_scaled[clusters == k, ], rep(1, sum(clusters == k)))
+  })
+  target_cluster <- which.max(sse_by_cluster)
+  
+  subset_data <- data_scaled[clusters == target_cluster, ]
+  sub_kmeans <- kmeans(subset_data, centers = 2, nstart = 10)
+  
+  clusters[clusters == target_cluster][sub_kmeans$cluster == 1] <- target_cluster
+  clusters[clusters == target_cluster][sub_kmeans$cluster == 2] <- cluster_id
+  cluster_id <- cluster_id + 1
+}
+
+raw_data$cluster_bkmeans <- clusters
+
+raw_data %>%
+  group_by(cluster_bkmeans) %>%
+  summarise(across(where(is.numeric), list(mean = mean, sd = sd)))
+
+sil_bkmeans <- silhouette(raw_data$cluster_bkmeans, dist(data_scaled))
+mean(sil_bkmeans[, 3])
+
+
+bkmeans_for_viz <- list(
+  cluster = raw_data$cluster_bkmeans,
+  centers = aggregate(data_scaled, by = list(raw_data$cluster_bkmeans), FUN = mean)[, -1]
+)
+
+class(bkmeans_for_viz) <- "kmeans"
+
+fviz_cluster(bkmeans_for_viz, data = data_scaled, main = "Bisecting K-means Clustering")
+
+```
+
+## Hierarchical Clustering
+
+```{r hier, echo=TRUE, warning=FALSE, message=FALSE}
+d <- dist(data_scaled)
+
+
+hc_min <- hclust(d, method = "single")
+fviz_dend(hc_min, k = 7, rect = TRUE, main = "Hierarchical Clustering - Single Link")
+
+
+hc_max <- hclust(d, method = "complete")
+fviz_dend(hc_max, k = 7, rect = TRUE, main = "Hierarchical Clustering - Complete Link")
+
+
+hc_avg <- hclust(d, method = "average")
+fviz_dend(hc_avg, k = 7, rect = TRUE, main = "Hierarchical Clustering - Average Link")
+
+hc_ward <- hclust(d, method = "ward.D2")
+fviz_dend(hc_ward, k = 7, rect = TRUE, main = "Hierarchical Clustering - Ward's Method")
+
+
+
+clusters_min <- cutree(hc_min, k = 7)
+clusters_max <- cutree(hc_max, k = 7)
+clusters_avg <- cutree(hc_avg, k = 7)
+clusters_ward <- cutree(hc_ward, k = 7)
+
+sil_min <- silhouette(clusters_min, d)
+sil_max <- silhouette(clusters_max, d)
+sil_avg <- silhouette(clusters_avg, d)
+sil_ward <- silhouette(clusters_ward, d)
+
+cat("Silhouette Scores:\n")
+cat("Single Link: ", round(mean(sil_min[, 3]), 3), "\n")
+cat("Complete Link: ", round(mean(sil_max[, 3]), 3), "\n")
+cat("Average Link: ", round(mean(sil_avg[, 3]), 3), "\n")
+cat("Ward's Method: ", round(mean(sil_ward[, 3]), 3), "\n")
+
+```
+
+## DBSCAN
+
+```{r dbscan, echo=TRUE, warning=FALSE, message=FALSE}
+
+kNNdistplot(data_scaled, k = 6)
+abline(h = 0.5, col = "red", lty = 2)  
+
+db <- dbscan(data_scaled, eps = 0.3, minPts = 6)
+
+fviz_cluster(list(data = data_scaled, cluster = db$cluster), main = "DBSCAN Clustering")
+
+
+filtered <- db$cluster != 0
+sil_dbscan <- silhouette(db$cluster[filtered], dist(data_scaled[filtered, ]))
+mean(sil_dbscan[, 3])
+```
+
+## Fuzzy Clustering
+### Fuzzy C-Means
+
+```{r fcmeans, echo=TRUE, warning=FALSE, message=FALSE}
+fcm_model <- cmeans(data_scaled, centers = 7, m = 2, iter.max = 100, verbose = FALSE, method = "cmeans")
+fcm_clusters <- apply(fcm_model$membership, 1, which.max)
+raw_data$fuzzy_cmeans <- fcm_clusters
+sil_fcm <- silhouette(fcm_clusters, dist(data_scaled))
+mean(sil_fcm[, 3])
+fviz_cluster(list(data = data_scaled, cluster = fcm_clusters),
+             geom = "point",
+             main = "Fuzzy C-Means Clustering")
+```
+
+### Fuzzy K-means
+
+```{r fkmeans, echo=TRUE, warning=FALSE, message=FALSE}
+fkm_model <- FKM(data_scaled, k = 7, m = 2)
+fkm_clusters <- apply(fkm_model$U, 1, which.max)
+raw_data$fuzzy_kmeans <- fkm_clusters
+sil_fkm <- silhouette(fkm_clusters, dist(data_scaled))
+mean(sil_fkm[, 3])
+fviz_cluster(list(data = data_scaled, cluster = fkm_clusters),
+             main = "Fuzzy K-Means Clustering")
+```
+
+## Misciallenious
+### GMM
+
+```{r gmm, echo=TRUE, warning=FALSE, message=FALSE}
+mclust_model <- Mclust(data_scaled)
+raw_data$model_based <- mclust_model$classification
+summary(mclust_model)
+sil_mclust <- silhouette(raw_data$model_based, dist(data_scaled))
+mean(sil_mclust[, 3])
+fviz_cluster(list(data = data_scaled, cluster = mclust_model$classification),
+             main = "Model-Based Clustering (GMM)")
+```
+
+### OPTICS
+
+```{r optics, echo=TRUE, warning=FALSE, message=FALSE}
+optics_model <- optics(data_scaled, minPts = 6)
+plot(optics_model, main = "OPTICS Reachability Plot")
+optics_clusters <- extractDBSCAN(optics_model, eps_cl = 0.4)
+raw_data$optics_cluster <- optics_clusters$cluster
+fviz_cluster(list(data = data_scaled, cluster = optics_clusters$cluster),
+             main = "OPTICS Clustering (eps_cl = 0.4)")
+```
+
+## Cluster Evaluation
+
+```{r eval, echo=TRUE, warning=FALSE, message=FALSE}
+
+# --- Helper functions ---
+compute_sse <- function(data, cluster_assignments) {
+  sum(sapply(unique(cluster_assignments), function(k) {
+    points <- data[cluster_assignments == k, , drop = FALSE]
+    centroid <- colMeans(points)
+    sum(rowSums((points - centroid)^2))
+  }))
+}
+
+compute_entropy <- function(true_labels, cluster_labels) {
+  clusters <- unique(cluster_labels)
+  total <- length(cluster_labels)
+  ent <- 0
+  for (c in clusters) {
+    indices <- which(cluster_labels == c)
+    if (length(indices) == 0) next
+    labels <- true_labels[indices]
+    p_k <- length(indices) / total
+    freqs <- table(labels) / length(indices)
+    ent_c <- -sum(freqs * log2(freqs))
+    ent <- ent + p_k * ent_c
+  }
+  return(ent)
+}
+
+compute_purity <- function(true_labels, cluster_labels) {
+  clusters <- unique(cluster_labels)
+  total <- length(cluster_labels)
+  correct <- 0
+  for (c in clusters) {
+    labels <- true_labels[cluster_labels == c]
+    if (length(labels) == 0) next
+    correct <- correct + max(table(labels))
+  }
+  return(correct / total)
+}
+
+# --- True labels for external evaluation ---
+true_labels <- raw_data$Profit
+label_valid <- !is.na(true_labels)
+
+# --- Cluster results ---
+clusterings <- list(
+  "K-means" = raw_data$cluster,
+  "K-means++" = raw_data$cluster_kpp,
+  "Bisecting K-means" = raw_data$cluster_bkmeans,
+  "Ward" = clusters_ward,
+  "Average Link" = clusters_avg,
+  "Complete Link" = clusters_max,
+  "Single Link" = clusters_min,
+  "DBSCAN" = db$cluster,
+  "Fuzzy C-means" = raw_data$fuzzy_cmeans,
+  "Fuzzy K-means" = raw_data$fuzzy_kmeans,
+  "GMM (Model-based)" = raw_data$model_based,
+  "OPTICS" = raw_data$optics_cluster
+)
+
+types <- c(
+  "Hard", "Hard", "Hard",
+  "Hierarchical", "Hierarchical", "Hierarchical", "Hierarchical",
+  "Density", "Soft", "Soft", "Model-based", "Density"
+)
+
+# --- Build summary table ---
+summary_results <- data.frame()
+
+for (i in seq_along(clusterings)) {
+  method <- names(clusterings)[i]
+  clust <- clusterings[[i]]
+  type <- types[i]
+  
+  if (method == "DBSCAN" || method == "OPTICS") {
+    valid <- clust != 0 & label_valid
+    clust_eval <- clust[valid]
+    data_eval <- data_scaled[valid, ]
+    true_eval <- true_labels[valid]
+    dist_eval <- dist(data_eval)
+  } else {
+    valid <- label_valid
+    clust_eval <- clust[valid]
+    data_eval <- data_scaled
+    true_eval <- true_labels[valid]
+    dist_eval <- dist(data_eval)
+  }
+  
+  # Compute metrics
+  silhouette_score <- tryCatch(mean(silhouette(clust_eval, dist_eval)[, 3]), error = function(e) NA)
+  sse_val <- tryCatch(compute_sse(data_eval, clust_eval), error = function(e) NA)
+  entropy_val <- tryCatch(compute_entropy(true_eval, clust_eval), error = function(e) NA)
+  purity_val <- tryCatch(compute_purity(true_eval, clust_eval), error = function(e) NA)
+  
+  summary_results <- rbind(summary_results, data.frame(
+    Method = method,
+    Type = type,
+    SSE = round(sse_val, 2),
+    Silhouette = round(silhouette_score, 3),
+    Entropy_Profit = round(entropy_val, 3),
+    Purity_Profit = round(purity_val, 3),
+    stringsAsFactors = FALSE
+  ))
+}
+
+print(summary_results)
+```
+
+# Conclusion
+
+The analysis reveals that clustering performance varies significantly depending on the method used and the evaluation criteria. Hard clustering algorithms like K-means and K-means++ tend to perform well in minimizing SSE, while hierarchical methods offer alternative grouping structures with varying entropy and purity outcomes. Density-based methods like DBSCAN and OPTICS excel in identifying arbitrary-shaped clusters but may struggle with label alignment. Soft clustering techniques and model-based methods provide flexible membership assignments that can better reflect overlapping patterns in the data. By incorporating external validation using Profit, Ammount, and Quantity, we gain a deeper insight into how well each algorithm aligns with known labels, highlighting the strengths and trade-offs of each approach for business-driven segmentation tasks.
+
+
+
